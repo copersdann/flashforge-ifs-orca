@@ -475,8 +475,7 @@ def _load_cfg(capability, storage_dir=None):
     cfg["check_code"] = str(cfg.get("check_code") or "").strip()
     cfg["moonraker"] = str(cfg.get("moonraker") or DEFAULT_MOONRAKER).strip() or DEFAULT_MOONRAKER
     cfg["poll_seconds"] = _clamp(cfg.get("poll_seconds"), 2, 120, 5)
-    # УЛУЧШЕНИЯ 4 и 9: подтягиваем новые таймауты к безопасным границам.
-    # Если в конфиге мусор — тихо подставляем значение по умолчанию.
+    # Таймауты из конфига приводятся к безопасным границам.
     cfg["control_timeout"] = _clamp(cfg.get("control_timeout"), 5, 300, DEFAULT_CONFIG["control_timeout"])
     cfg["upload_timeout"] = _clamp(cfg.get("upload_timeout"), 30, 3600, DEFAULT_CONFIG["upload_timeout"])
     if cfg.get("model_mode") not in ("auto", "ad5x", "c5pro"):
@@ -1759,8 +1758,7 @@ def _page_payload(cfg, status, filaments_doc, error=""):
             "check_code": cfg.get("check_code", ""),
             "moonraker": cfg.get("moonraker", DEFAULT_MOONRAKER),
             "poll_seconds": cfg.get("poll_seconds", 5),
-            # УЛУЧШЕНИЯ 4 и 9: огдаём новые таймауты в UI, чтобы поля были
-            # заполнены сохранёнными значениями, а не дефолтными.
+            # Таймауты из конфига для полей формы.
             "control_timeout": cfg.get("control_timeout", DEFAULT_CONFIG["control_timeout"]),
             "upload_timeout": cfg.get("upload_timeout", DEFAULT_CONFIG["upload_timeout"]),
             "model_mode": cfg.get("model_mode", "auto"),
@@ -1976,7 +1974,7 @@ PAGE = r"""
     $('stCheck').value = cfg.check_code || '';
     $('stMoonraker').value = cfg.moonraker || '';
     $('stPoll').value = cfg.poll_seconds || 5;
-    // УЛУЧШЕНИЯ 4 и 9: подставляем сохранённые таймауты в новые поля.
+    // Подставляем сохранённые таймауты.
     $('stControlTimeout').value = cfg.control_timeout || 30;
     $('stUploadTimeout').value = cfg.upload_timeout || 900;
     $('stModel').value = cfg.model_mode || 'auto';
@@ -2527,7 +2525,7 @@ class FlashForgeIFSPage(orca.pages.PagesPluginCapabilityBase):
                 cfg["moonraker"] = _base_url_from_config({"moonraker": raw})
             if "poll_seconds" in incoming:
                 cfg["poll_seconds"] = _clamp(incoming.get("poll_seconds"), 2, 120, 5)
-            # УЛУЧШЕНИЯ 4 и 9: сохраняем новые таймауты с валидацией диапазонов.
+            # Таймауты с валидацией диапазонов.
             if "control_timeout" in incoming:
                 cfg["control_timeout"] = _clamp(
                     incoming.get("control_timeout"), 5, 300, DEFAULT_CONFIG["control_timeout"]
