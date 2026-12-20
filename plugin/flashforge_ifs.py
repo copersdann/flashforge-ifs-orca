@@ -83,6 +83,9 @@ DEFAULT_CONFIG = {
     "time_lapse_video": False,
     "first_layer_inspection": False,
     "last_file": "",
+    # Профили принтеров: каждый хранит адрес и учётные данные одного AD5X.
+    "profiles": [],
+    "active_profile": "",
 }
 
 DEFAULT_MATERIALS = [
@@ -452,6 +455,72 @@ def _write_shared_settings(storage_dir, payload):
         return False
 
 
+# ---------------------------------------------------------------------------
+# Профили принтеров
+# ---------------------------------------------------------------------------
+
+PROFILE_FIELDS = (
+    "protocol", "printer_ip", "flashforge_port", "serial_number", "check_code",
+    "moonraker", "model_mode",
+)
+
+
+def _normalize_profiles(raw):
+    """Привести список профилей к безопасному виду."""
+    result = []
+    if not isinstance(raw, list):
+        return result
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or len(name) > 64:
+            continue
+        entry = {"name": name}
+        for key in PROFILE_FIELDS:
+            entry[key] = str(item.get(key) or "")
+        result.append(entry)
+    return result
+
+
+def _apply_profile(cfg):
+    """Накласть параметры активного профиля поверх общих настроек."""
+    profiles = _normalize_profiles(cfg.get("profiles"))
+    cfg["profiles"] = profiles
+    active = str(cfg.get("active_profile") or "")
+    if not active:
+        return cfg
+    for entry in profiles:
+        if entry["name"] != active:
+            continue
+        for key in PROFILE_FIELDS:
+            if entry[key] != "":
+                cfg[key] = entry[key]
+        break
+    return cfg
+
+
+def _save_profile(cfg):
+    """Записать текущие поля в активный профиль."""
+    profiles = _normalize_profiles(cfg.get("profiles"))
+    active = str(cfg.get("active_profile") or "").strip()
+    if not active:
+        return profiles
+    found = False
+    for entry in profiles:
+        if entry["name"] == active:
+            for key in PROFILE_FIELDS:
+                entry[key] = str(cfg.get(key) or "")
+            found = True
+            break
+    if not found:
+        entry = {"name": active}
+        for key in PROFILE_FIELDS:
+            entry[key] = str(cfg.get(key) or "")
+        profiles.append(entry)
+    return profiles
+
+
 def _load_cfg(capability, storage_dir=None):
     cfg = dict(DEFAULT_CONFIG)
     cfg["mapping"] = []
@@ -484,7 +553,7 @@ def _load_cfg(capability, storage_dir=None):
         cfg[key] = bool(cfg.get(key, DEFAULT_CONFIG[key]))
     cfg["last_file"] = str(cfg.get("last_file") or "")
     cfg["mapping"] = _clean_mapping(cfg.get("mapping"))
-    return cfg
+    return _apply_profile(cfg)
 
 
 def _save_cfg(capability, cfg, storage_dir=None):
@@ -1744,6 +1813,11 @@ def _page_payload(cfg, status, filaments_doc, error=""):
     slots = status.get("slots") or []
     slot_count = int(status.get("slot_count") or 0)
     mapping, auto, manual = _effective_mapping(cfg, filaments, slots, slot_count)
+    # Предпросмотр того, что реально будет отправлено в materialMappings.
+    try:
+        wire_preview, wire_errors = _mapping_to_wire(cfg, filaments, slots, slot_count, mapping)
+    except Exception:
+        wire_preview, wire_errors = [], []
     with STATE_LOCK:
         last_gcode = STATE.get("last_gcode", "")
         last_remote = STATE.get("last_remote_file", "")
@@ -1751,6 +1825,8 @@ def _page_payload(cfg, status, filaments_doc, error=""):
         "type": "state",
         "time": time.strftime("%H:%M:%S"),
         "config": {
+            "profiles": cfg.get("profiles", []),
+            "active_profile": cfg.get("active_profile", ""),
             "protocol": cfg.get("protocol", "flashforge"),
             "printer_ip": cfg.get("printer_ip", DEFAULT_PRINTER_IP),
             "flashforge_port": cfg.get("flashforge_port", DEFAULT_FLASHFORGE_PORT),
@@ -1774,6 +1850,8 @@ def _page_payload(cfg, status, filaments_doc, error=""):
         "mapping": mapping,
         "auto_mapping": auto,
         "mapping_manual": manual,
+        "wire_preview": wire_preview,
+        "wire_errors": wire_errors,
         "materials": list(AD5X_MATERIALS),
         "palette": [{"name": name, "hex": value} for name, value in AD5X_PALETTE],
         "last_gcode": last_gcode or str(cfg.get("last_file") or ""),
@@ -1854,6 +1932,16 @@ PAGE = r"""
     Стоковый FlashForge: включите на принтере LAN Only Mode; Serial Number — в «О принтере», Check Code — на экране принтера (Настройки → LAN / Wi-Fi). Moonraker: адрес веб-интерфейса Z-Mod.
   </div>
   <div class="form-grid">
+    <label class="field"><span>Профиль принтера</span>
+      <select id="stProfile">
+        <option value="">Общий профиль</option>
+      </select>
+    </label>
+    <label class="field"><span>Имя нового профиля</span>
+      <span class="row"><input id="stProfileName" type="text" placeholder="AD5X дома" style="flex:1; min-width:120px">
+      <button data-act="save_profile">Сохранить</button>
+      <button data-act="delete_profile">Удалить</button></span>
+    </label>
     <label class="field"><span>Протокол</span>
       <select id="stProtocol">
         <option value="flashforge">FlashForge LAN API (сток, порт 8898)</option>
@@ -1903,6 +1991,10 @@ PAGE = r"""
     <button data-act="save_map">Сохранить привязку</button>
     <span class="muted" id="mappingHint"></span>
   </div>
+  <details id="wireBox" style="margin-top:8px">
+    <summary>Что будет отправлено на принтер (materialMappings)</summary>
+    <div id="wireBoxBody" class="muted" style="margin-top:6px"></div>
+  </details>
 </div>
 
 <div class="panel">
@@ -1967,6 +2059,11 @@ PAGE = r"""
   function send(obj) { orca.postMessage(obj); }
 
   function fillSettings(cfg, first) {
+    const sel = $('stProfile');
+    sel.innerHTML = '<option value="">Общий профиль</option>' + (cfg.profiles || []).map(p =>
+      '<option value="' + esc(p.name) + '"' + (p.name === (cfg.active_profile || '') ? ' selected' : '') + '>' + esc(p.name) + '</option>'
+    ).join('');
+    $('stProfileName').value = '';
     $('stProtocol').value = cfg.protocol || 'flashforge';
     $('stIp').value = cfg.printer_ip || '';
     $('stPort').value = cfg.flashforge_port || 8898;
@@ -2084,7 +2181,25 @@ PAGE = r"""
     $('slotsHint').textContent = 'Стоковый AD5X: Load/Unload/Cancel выполняются как ms_cmd, смена материала/цвета — msConfig_cmd. После команды статус обновляется опросом.';
   }
 
+  function renderWire(data) {
+    const box = $('wireBoxBody');
+    const wire = data.wire_preview || [];
+    const errs = data.wire_errors || [];
+    if (!wire.length && !errs.length) {
+      box.innerHTML = '<span class="muted">Нет привязки — будет одиночная печать без материальной станции.</span>';
+      return;
+    }
+    let html = '<table class="map"><thead><tr><th>Инструмент</th><th>Слот</th><th>Материал</th><th>Цвет инструмента</th><th>Цвет слота</th></tr></thead><tbody>';
+    wire.forEach(w => {
+      html += '<tr><td>T' + esc(w.toolId) + '</td><td>' + esc(w.slotId) + '</td><td>' + esc(w.materialName) + '</td><td>' + sw(w.toolMaterialColor) + ' ' + esc(w.toolMaterialColor) + '</td><td>' + sw(w.slotMaterialColor) + ' ' + esc(w.slotMaterialColor) + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    if (errs.length) html += '<div class="errbox">' + errs.map(esc).join('<br>') + '</div>';
+    box.innerHTML = html;
+  }
+
   function renderMapping(data) {
+    renderWire(data);
     if (mappingDirty) return;
     const fils = data.filaments || [];
     const st = data.status || {};
@@ -2219,6 +2334,8 @@ PAGE = r"""
       settingsTouched = false;
       busy('Сохранение настроек…');
       send({type: 'save_settings', settings: {
+        active_profile: $('stProfile').value,
+        profiles: (last && last.config && last.config.profiles) || [],
         protocol: $('stProtocol').value,
         printer_ip: $('stIp').value.trim(),
         flashforge_port: parseInt($('stPort').value, 10) || 8898,
@@ -2231,6 +2348,32 @@ PAGE = r"""
         model_mode: $('stModel').value,
         allow_mismatch: $('stAllowMismatch').checked,
       }});
+    } else if (act === 'save_profile') {
+      const name = $('stProfileName').value.trim();
+      if (!name) { toast('Введите имя профиля', 'err'); return; }
+      settingsTouched = false;
+      busy('Сохранение профиля…');
+      send({type: 'save_settings', settings: {
+        active_profile: name,
+        profiles: (last && last.config && last.config.profiles) || [],
+        protocol: $('stProtocol').value,
+        printer_ip: $('stIp').value.trim(),
+        flashforge_port: parseInt($('stPort').value, 10) || 8898,
+        serial_number: $('stSerial').value.trim(),
+        check_code: $('stCheck').value.trim(),
+        moonraker: $('stMoonraker').value.trim(),
+        poll_seconds: parseInt($('stPoll').value, 10) || 5,
+        control_timeout: parseInt($('stControlTimeout').value, 10) || 30,
+        upload_timeout: parseInt($('stUploadTimeout').value, 10) || 900,
+        model_mode: $('stModel').value,
+        allow_mismatch: $('stAllowMismatch').checked,
+      }});
+    } else if (act === 'delete_profile') {
+      const name = $('stProfile').value;
+      if (!name) { toast('Выберите профиль для удаления', 'err'); return; }
+      const profiles = ((last && last.config && last.config.profiles) || []).filter(p => p.name !== name);
+      busy('Удаление профиля…');
+      send({type: 'save_settings', settings: {active_profile: '', profiles: profiles}});
     } else if (act === 'auto_map') {
       mappingDirty = false;
       busy('Авто-подбор слотов…');
@@ -2498,6 +2641,10 @@ class FlashForgeIFSPage(orca.pages.PagesPluginCapabilityBase):
         if not isinstance(incoming, dict):
             incoming = {}
         try:
+            if "profiles" in incoming:
+                cfg["profiles"] = _normalize_profiles(incoming.get("profiles"))
+            if "active_profile" in incoming:
+                cfg["active_profile"] = str(incoming.get("active_profile") or "").strip()[:64]
             if "protocol" in incoming:
                 protocol = str(incoming.get("protocol") or "flashforge")
                 if protocol not in ("flashforge", "moonraker", "auto"):
@@ -2544,6 +2691,8 @@ class FlashForgeIFSPage(orca.pages.PagesPluginCapabilityBase):
         except ValueError as exc:
             self.post_message({"type": "toast", "text": _error_text(exc), "kind": "err"})
             return
+        if cfg.get("active_profile"):
+            cfg["profiles"] = _save_profile(cfg)
         if not _save_cfg(self, cfg, storage):
             self.post_message({"type": "toast", "text": "Не удалось сохранить настройки плагина", "kind": "err"})
             return

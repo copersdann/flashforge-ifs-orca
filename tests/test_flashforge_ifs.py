@@ -780,6 +780,37 @@ def main():
 
         cap.on_unload()
 
+        # --- предпросмотр materialMappings --------------------------------
+        check(isinstance(page_state.get("wire_preview"), list), "Pages: есть wire_preview")
+        check(len(page_state["wire_preview"]) == 2 and
+              page_state["wire_preview"][0]["toolId"] == 0 and
+              page_state["wire_preview"][0]["slotId"] == 1 and
+              page_state["wire_preview"][0]["materialName"] == "PLA",
+              "Pages: предпросмотр materialMappings T0->слот 1")
+        check(not page_state.get("wire_errors"), "Pages: ошибок проверки привязки нет")
+
+        # --- профили принтеров --------------------------------------------
+        cap.on_message({"type": "save_settings", "settings": {
+            "active_profile": "AD5X тест",
+            "profiles": saved.get("profiles", []),
+            "protocol": "flashforge",
+            "printer_ip": "127.0.0.1",
+            "flashforge_port": port,
+            "serial_number": "SN12345",
+            "check_code": "1234",
+            "moonraker": f"http://127.0.0.1:{port}",
+            "poll_seconds": 2,
+        }})
+        check(wait_until(lambda: state_msgs() and state_msgs()[-1]["config"].get("active_profile") == "AD5X тест"),
+              "Pages: сохранён активный профиль")
+        saved_profiles = json.loads(shared_file.read_text(encoding="utf-8"))
+        check(any(p["name"] == "AD5X тест" and p["printer_ip"] == "127.0.0.1"
+                  for p in saved_profiles.get("profiles", [])),
+              "профиль stored в settings.json с адресом")
+        check(mod._apply_profile(dict(mod.DEFAULT_CONFIG, profiles=saved_profiles["profiles"],
+                                      active_profile="AD5X тест"))["serial_number"] == "SN12345",
+              "_apply_profile накладывает параметры профиля")
+
         # --- Script: диагностика -------------------------------------------
         diag = mod.FlashForgeDiag()
         diag_res = diag.execute()
