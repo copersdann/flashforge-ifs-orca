@@ -1,5 +1,7 @@
 # FlashForge IFS Studio — плагин OrcaSlicer для Flashforge AD5X
 
+[![tests](https://github.com/copersdann/flashforge-ifs-orca/actions/workflows/tests.yml/badge.svg)](https://github.com/copersdann/flashforge-ifs-orca/actions/workflows/tests.yml)
+
 Аналог IFS-части **Flash Studio Desktop** внутри OrcaSlicer, работающий
 **со стоковой прошивкой FlashForge AD5X** через LAN HTTP API (порт `8898`).
 Дополнительно поддерживается Moonraker / Z-Mod (порт `7125`).
@@ -18,6 +20,9 @@
     `gcodeToolCnt` и опциями калибровки; печать с принтера (`/printGcode`);
     поддержка `.gcode` и `.3mf` (извлекается `Metadata/plate_N.gcode`);
   - автоматическая подстановка пути последнего экспорта из OrcaSlicer;
+  - настраиваемые таймауты команд IFS и загрузки G-code;
+  - человекочитаемые стадии работы станции (`stateAction`/`stateStep`);
+  - авто-подбор только по слот с филаментом;
   - сохранение настроек подключения в `settings.json` плагина.
 - Script **«FlashForge IFS: диагностика»** — отчёт по связи, слотам и маппингу.
 - Slicing-pipeline **«FlashForge IFS: запомнить G-code»** — запоминает путь экспорта.

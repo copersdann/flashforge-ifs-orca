@@ -1,0 +1,25 @@
+name: tests
+
+# Тесты запускаются на каждый push и pull request.
+# Проверяем и структуру плагина (валидатор), и логику (111 сценариев на мок-сервере).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate plugin structure
+        run: python tests/validate_plugins.py plugin
+
+      - name: Run plugin tests (mock FlashForge + Moonraker)
+        run: python tests/test_flashforge_ifs.py

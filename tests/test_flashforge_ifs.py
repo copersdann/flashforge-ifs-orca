@@ -7,7 +7,7 @@
 работу страницы Pages и диагностического Script-capability.
 
 Запуск:
-    python tests/test_flashforge_ifs.py
+    python tools/test_flashforge_ifs.py
 """
 from __future__ import annotations
 
