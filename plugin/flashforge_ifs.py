@@ -29,7 +29,7 @@
   * загружает G-code на принтер и запускает печать с materialMappings
     (сток) либо с параметром tools (Moonraker), а также ставит паузу,
     возобновляет и отменяет печать;
-  * отдельный script-пункт «FlashForge IFS: диагностика» в диалоге плагинов.
+  * отдельный скрипт «FlashForge IFS: диагностика» в диалоге плагинов.
 
 Сетевые действия выполняются в фоновых потоках, чтобы не блокировать интерфейс.
 """
@@ -57,19 +57,11 @@ DEFAULT_MOONRAKER = "http://192.168.1.183:7125"
 MAX_SLOTS = 8
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 FF_REQUEST_TIMEOUT = 8.0
-# Резервное значение таймаута загрузки. Теперь пользователь может переопределить
-# его в настройках (upload_timeout): большие G-code файлы и медленная сеть AD5X
-# иногда требуют больше 15 минут (см. улучшение 9).
+# Таймаут загрузки по умолчанию; переопределяется настройкой upload_timeout.
 FF_UPLOAD_TIMEOUT = 900.0
 
-# ===========================================================================
-# УЛУЧШЕНИЕ 4: настраиваемый таймаут для «долгих» команд станции IFS.
-# Почему это важно: команда Load/Unload филамента — это не мгновенный HTTP-запрос,
-# а реальное движение моторов и подача пластика, которое занимает десятки секунд.
-# Раньше все команды использовали короткий FF_REQUEST_TIMEOUT (8 сек), поэтому
-# плагин показывал ошибку ещё до того, как принтер закончил операцию.
-# Выносим значение в конфиг, чтобы пользователь мог увеличить его под своё железо.
-# ===========================================================================
+# Таймаут команд IFS: подача филамента занимает десятки секунд, поэтому
+# команды управления ждут дольше, чем обычные запросы статуса.
 
 DEFAULT_CONFIG = {
     "protocol": "flashforge",      # flashforge | moonraker | auto
@@ -79,11 +71,9 @@ DEFAULT_CONFIG = {
     "check_code": "",
     "moonraker": DEFAULT_MOONRAKER,
     "poll_seconds": 5,
-    # УЛУЧШЕНИЕ 4: сколько секунд ждать ответа на ms_cmd / msConfig_cmd / jobCtl_cmd.
-    # 30 сек — компромисс: дольше обычной загрузки филамента, но не «вечно».
+    # Таймаут команд ms_cmd / msConfig_cmd / jobCtl_cmd.
     "control_timeout": 30,
-    # УЛУЧШЕНИЕ 9: сколько секунд ждать загрузку G-code на принтер.
-    # 900 сек (15 мин) — запас для больших файлов по медленной сети.
+    # Таймаут загрузки G-code на принтер.
     "upload_timeout": 900,
     "model_mode": "auto",          # auto | ad5x | c5pro
     "allow_mismatch": False,       # разрешить печать при несовпадении материала
@@ -145,30 +135,19 @@ _MR_ENDPOINTS = (
     "/printer/print/cancel",
     "/server/files/upload",
 )
-# Статический список URL для IP по умолчанию. Оставляем его как резервный
-# (и для обратной совместимости автотестов), но реально используем функцию
-# _permission_urls() ниже, которая строит URL под текущий адрес принтера.
+# Базовый список URL на случай адреса по умолчанию. Рабочий список строит
+# _permission_urls() с учётом адреса из настроек.
 PERMISSION_URLS = (
     [f"http://{DEFAULT_PRINTER_IP}:{DEFAULT_FLASHFORGE_PORT}{path}" for path in _FF_ENDPOINTS]
     + [DEFAULT_MOONRAKER + path for path in _MR_ENDPOINTS]
 )
 
 
-# ===========================================================================
-# УЛУЧШЕНИЕ 5: права доступа к сети для ПРОИЗВОЛЬНОГО IP принтера.
-#
-# Ограничение фреймворка: orca.request_permissions(...) вызывается внутри
-# register_capabilities(), т.е. ДО того, как загружен конфиг плагина. Мы не можем
-# узнать сохранённый IP в этот момент. Поэтому:
-#   1) строим список по IP из переданного cfg (или по умолчанию);
-#   2) если пользователь позже сменит IP, OrcaSlicer всё равно покажет диалог
-#      разрешения при первом обращении к новому адресу — это нормально, и мы
-#      честно пишем об этом в UI (см. подсказку рядом с полем IP).
-# ===========================================================================
+# Права сети зависят от адреса принтера. request_permissions() вызывается до
+# загрузки конфига, поэтому при смене IP OrcaSlicer запросит разрешение повторно.
 def _permission_urls(cfg=None):
     cfg = cfg or DEFAULT_CONFIG
-    # _norm_host определена ниже; здесь используем простой разбор, чтобы не
-    # создавать циклическую зависимость (функция будет доступна в момент вызова).
+    # Разбор адреса без _norm_host: функция определена ниже по файлу.
     raw_ip = str(cfg.get("printer_ip") or DEFAULT_PRINTER_IP).strip()
     if "://" in raw_ip:
         raw_ip = urllib.parse.urlsplit(raw_ip).hostname or DEFAULT_PRINTER_IP
@@ -184,35 +163,19 @@ def _permission_urls(cfg=None):
     )
 
 
-# ===========================================================================
-# УЛУЧШЕНИЕ 3: маскировка секретов в любых текстовых сообщениях.
-# Check Code — короткий код доступа, который принтер показывает на экране.
-# OrcaSlicer НЕ предоставляет защищённого хранилища (keyring/vault), поэтому
-# мы честно храним его в settings.json плагина с правами пользователя и
-# хотя бы не «светим» значение в логах, тостах и диагностике.
-# Мы НЕ шифруем «для вида»: ключ шифрования всё равно лежал бы рядом,
-# и это создало бы ложное чувство безопасности.
-# ===========================================================================
+# Check Code хранится в settings.json и не должен попадать в логи и отчёты.
 def _mask_secret(value):
     text = str(value or "").strip()
     if not text:
         return ""
     if len(text) <= 4:
-        # Короткий код: показывать нечего, маскируем полностью.
+        # Короткий код маскируется целиком.
         return "*" * len(text)
-    # Оставляем по 2 символа с каждого края — достаточно, чтобы пользователь
-    # понял «какой именно код задан», не раскрывая его целиком.
+    # Видны только первые и последние два символа.
     return f"{text[:2]}{'*' * (len(text) - 4)}{text[-2:]}"
 
 
-# ===========================================================================
-# УЛУЧШЕНИЕ 6: превью неожиданного ответа сервера.
-# Если на порту 8898 отвечает не принтер (другой сервис, веб-морда, прокси),
-# мы получаем HTML или мусор вместо JSON. Раньше пользователь видел только
-# «ошибка парсинга». Теперь добавляем первые 200 символов ответа — этого
-# обычно хватает, чтобы понять, кто именно отвечает.Перед вставкой в сообщение
-# маскируем возможный checkCode, чтобы не утечка секрета через превью.
-# ===========================================================================
+# Превью ответа помогает понять, что именно ответило на порту 8898.
 def _response_preview(raw, cfg=None):
     if raw is None:
         return ""
@@ -229,13 +192,7 @@ def _response_preview(raw, cfg=None):
     return text
 
 
-# ===========================================================================
-# УЛУЧШЕНИЕ 7: человекочитаемые стадии работы материальной станции.
-# Точная семантика числовых кодов stateAction / stateStep в публичной
-# документации FlashForge отсутствует — это ЭВРИСТИКА, собранная по поведению
-# прошивки AD5X. Поэтому рядом с текстом мы всегда оставляем и сырые числа:
-# если догадка окажется неверной, информация не потеряется.
-# ===========================================================================
+# Названия стадий станции IFS по кодам stateAction / stateStep.
 FF_STATE_ACTIONS = {
     0: "нет операции",
     1: "загрузка филамента",
@@ -252,7 +209,7 @@ FF_STATE_STEPS = {
 
 
 def _station_stage_text(action, step, loading_slot=None):
-    """Описание текущей операции станции IFS + сырые коды в скобках."""
+    """Описание операции станции IFS; сырые коды остаются в скобках."""
     action = _to_int(action, 0)
     step = _to_int(step, 0)
     label = FF_STATE_ACTIONS.get(action, f"неизвестная операция ({action})")
@@ -576,8 +533,7 @@ def _http_json(url, method="GET", payload=None, body=None, headers=None, timeout
             detail = exc.read().decode("utf-8", "replace")[:300]
         except Exception:
             pass
-        # УЛУЧШЕНИЕ 6/3: превью ответа может содержать присланный нами
-        # checkCode — маскируем его, даже если сервер «отозвался» текстом.
+        # В тексте ответа может встретиться checkCode — маскируем его.
         check = ""
         if headers:
             check = str(headers.get("checkCode") or "")
@@ -640,9 +596,7 @@ def _ff_post(cfg, path, payload=None, timeout=FF_REQUEST_TIMEOUT):
 
 def _ff_detail(cfg):
     data = _ff_post(cfg, "/detail", None, timeout=6.0)
-    # УЛУЧШЕНИЕ 6: если на 8898 отвечает не принтер, _http_json вернёт строку
-    # вместо словаря. Показываем превью ответа, чтобы было понятно, кто именно
-    # отвечает (HTML, JSON другой службы и т.п.). Секрет в превью маскируется.
+    # Если ответ пришел не от принтера, _http_json вернёт строку — покажем превью.
     if not isinstance(data, dict):
         preview = _response_preview(data, cfg)
         raise ApiError(
@@ -679,13 +633,7 @@ def _ff_detail(cfg):
 
 
 def _ff_control(cfg, cmd, args, timeout=None):
-    """Отправить команду управления (/control).
-
-    УЛУЧШЕНИЕ 4: timeout больше НЕ фиксирован. Если пользователь не задал его
-    в настройках, берём control_timeout из конфига. Команды Load/Unload — долгие:
-    принтер может отвечать 20–40 секунд, и старый 12-секундный таймаут
-    приводил к ложным ошибкам. Мы ждём столько, сколько нужно механике.
-    """
+    """Отправить команду управления (/control) с таймаутом из настроек."""
     wait = timeout if timeout is not None else _clamp(
         cfg.get("control_timeout"), 5, 300, DEFAULT_CONFIG["control_timeout"]
     )
@@ -694,7 +642,7 @@ def _ff_control(cfg, cmd, args, timeout=None):
         return True, str(data.get("message") or "")
     if isinstance(data, dict):
         return False, f"код {data.get('code')}: {data.get('message') or ''}".strip()
-    # УЛУЧШЕНИЕ 6: превью вместо «неожиданный ответ»
+    # Превью ответа вместо безликого сообщения об ошибке.
     return False, "неожиданный ответ: " + (_response_preview(data, cfg) or "(пустой)")
 
 
@@ -845,7 +793,7 @@ def _ff_normalize_status(detail, cfg):
         "state_step": state_step,
         "loading_slot": loading_slot,
         "station_busy": station_busy,
-        # УЛУЧШЕНИЕ 7: человекочитаемая стадия рядом с сырыми кодами.
+        # Человекочитаемая стадия работы станции.
         "station_stage": _station_stage_text(state_action, state_step, loading_slot),
         "homed": "",
         "can_start": bool(can_start),
@@ -1238,38 +1186,23 @@ def _preset_config(preset, *keys):
     return None
 
 
-# ===========================================================================
-# УЛУЧШЕНИЕ 2: кэш пресетов проекта с TTL (time-to-live).
-#
-# Почему это нужно: _project_filaments() вызывается прямо из on_message(),
-# а on_message работает в UI-потоке OrcaSlicer. Обращение к orca.host.preset_bundle()
-# при большой библиотеке пресетов занимает заметное время — интерфейс «залипает».
-# Мы запоминаем результат на 15 секунд и возвращаем КОПИЮ: пусть вызывающий
-# код мутирует словарь сколько угодно — кэш не испортится.
-# Инвалидация (принудительный сброс) вызывается при смене настроек и на
-# lifecycle-событиях PresetsChanged / ProjectChanged.
-# ===========================================================================
+# Кэш пресетов: чтение orca.host из UI-потока происходит не чаще раза в 15 секунд.
 _FILAMENTS_CACHE = {"expires": 0.0, "doc": None}
 FILAMENTS_CACHE_TTL = 15.0
 
 
 def _invalidate_filaments_cache():
-    """Сбросить кэш пресетов — вызвать после изменений проекта/пресетов."""
+    """Сбросить кэш пресетов после изменений проекта."""
     _FILAMENTS_CACHE["expires"] = 0.0
     _FILAMENTS_CACHE["doc"] = None
 
 
 def _project_filaments():
-    """Филаменты текущего проекта (T0..Tn) из пресетов OrcaSlicer.
-
-    Читает orca.host только при необходимости (раз в TTL), остальные вызовы
-    отдают копию кэша. Это сохраняет отзывчивость вкладки IFS.
-    """
+    """Филаменты текущего проекта (T0..Tn) из пресетов OrcaSlicer."""
     now = time.monotonic()
     cached = _FILAMENTS_CACHE.get("doc")
     if cached is not None and now < _FILAMENTS_CACHE.get("expires", 0.0):
-        # copy/deepcopy не нужны: данные плоские (список словарей со строками/int),
-        # поэтому достаточно скопировать список и каждый словарь.
+        # Возвращаем копию: вызывающий код не должен менять кэшированные данные.
         return {
             "filaments": [dict(item) for item in cached.get("filaments", [])],
             "error": cached.get("error", ""),
@@ -1332,7 +1265,7 @@ def _project_filaments():
             "color": color,
         })
     doc = {"filaments": filaments, "error": ""}
-    # Сохраняем в кэш «эталонную» копию; вызывающим отдаём только копии.
+    # Кэшируем эталонную копию.
     _FILAMENTS_CACHE["doc"] = {
         "filaments": [dict(item) for item in filaments],
         "error": "",
@@ -1344,19 +1277,13 @@ def _project_filaments():
 def _auto_mapping(filaments, slot_list, slot_count):
     """Предложить привязку T -> слот по совпадению материала и близости цвета.
 
-    УЛУЧШЕНИЕ 8: кандидатами сначала считаются только слоты с реально
-    загруженным филаментом (present=True). Предлагать пустой слот бессмысленно —
-    печать всё равно остановится с ошибкой. Но если принтер врёт про presence
-    или все слоты пусты, мы откатываемся ко всем слотам: лучше предложить
-    что-то и получить понятную ошибку, чем «нет доступных слотов» без объяснений.
+    Сначала рассматриваются слоты с филаментом; если таких нет — все слоты.
     """
     by_id = {item.get("slot"): item for item in (slot_list or []) if isinstance(item, dict)}
-    # Шаг 1: сначала пробуем только «живые» слоты.
+    # Сначала пробуем слоты с загруженным филаментом.
     usable = {sid: slot for sid, slot in by_id.items() if slot.get("present")}
     if not usable:
-        # Откат: если ни один слот не помечен как загруженный,.sourceforge
-        # работаем со всеми известными слотами (совместимость с прошивками,
-        # которые не передают hasFilament).
+        # Если ни один слот не помечен как загруженный, работаем со всеми.
         usable = dict(by_id)
     result = []
     used = set()
@@ -1617,9 +1544,7 @@ def _ff_upload(cfg, upload_path, wire, print_now, opts):
         method="POST",
         body=body,
         headers=headers,
-        # УЛУЧШЕНИЕ 9: используем таймаут из настроек, а не жёсткую константу.
-        # Большой .gcode по Wi-Fi AD5X может передаваться 10+ минут —
-        # пользователь сам решает, сколько ждать (30..3600 сек).
+        # Таймаут из настроек: большие файлы по Wi-Fi передаются медленно.
         timeout=_clamp(cfg.get("upload_timeout"), 30, 3600, FF_UPLOAD_TIMEOUT),
     )
     if isinstance(data, dict) and data.get("code") == 0:
@@ -1675,7 +1600,7 @@ def _mr_upload(cfg, upload_path):
         method="POST",
         body=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        # УЛУЧШЕНИЕ 9: тот же настраиваемый таймаут для Moonraker.
+        # Тот же таймаут для Moonraker.
         timeout=_clamp(cfg.get("upload_timeout"), 30, 3600, FF_UPLOAD_TIMEOUT),
     )
     if isinstance(data, dict) and "error" in data:
@@ -1748,10 +1673,7 @@ def _do_print(cfg, status, project, message, storage_dir):
     if not file_path:
         raise ApiError("Сначала нарежьте модель в OrcaSlicer (экспорт G-code), затем повторите")
     plate = _to_int(message.get("plate"), 1) or 1
-    # УЛУЧШЕНИЕ 1: _prepare_upload_file при конвертации .3mf создаёт ВРЕМЕННЫЙ
-    # G-code в папке плагина и возвращает temporary=True. Такой файл нужно
-    # обязательно удалить после загрузки — иначе каждый запуск печати из .3mf
-    # оставлял бы копию в storage и со временем забивал диск.
+    # При конвертации .3mf создаётся временный G-code — его нужно удалить.
     upload_path, temporary = _prepare_upload_file(file_path, storage_dir, plate)
     print_now = mode == "upload_print"
     try:
@@ -1780,18 +1702,12 @@ def _do_print(cfg, status, project, message, storage_dir):
         _mr_call(cfg, "POST", "/printer/print/start", body, timeout=180.0)
         return f"Печать запущена: {remote}"
     finally:
-        # Почему finally, а не просто строка после try?
-        # finally выполняется ВСЕГДА: при успешной загрузке, при ApiError,
-        # при таймауте и даже если пользователь прервал операцию. Если бы мы
-        # поставили os.remove после try, при исключении строчка не выполнилась
-        # бы и файл остался бы «висеть» на диске. Если исходный файл был
-        # обычным .gcode (temporary=False), мы его НЕ трогаем — это файл
-        # пользователя, а не наш мусор.
+        # finally сработает и при ошибке: временный файл не останется на диске.
         if temporary:
             try:
                 os.remove(upload_path)
             except OSError:
-                # Файл мог уже исчезнуть — это не ошибка, удаление идемпотентно.
+                # Файл мог исчезнуть earlier — удаление идемпотентно.
                 pass
 
 
@@ -1948,10 +1864,7 @@ PAGE = r"""
       </select>
     </label>
     <label class="field"><span>IP принтера</span><input id="stIp" type="text" placeholder="192.168.1.183">
-      <!-- УЛУЧШЕНИЕ 5: OrcaSlicer запрашивает сетевые разрешения до загрузки
-           конфига, поэтому при смене IP новый адрес не будет «в белом списке».
-           Честно предупреждаем: после смены IP подтвердите диалог разрешений
-           при первом обращении и нажмите «Обновить». -->
+      <!-- После смены IP подтвердите диалог разрешений и нажмите «Обновить». -->
       <span class="muted">После смены IP подтвердите диалог разрешений OrcaSlicer, затем нажмите «Обновить».</span>
     </label>
     <label class="field"><span>Порт FlashForge</span><input id="stPort" type="number" min="1" max="65535"></label>
@@ -1959,10 +1872,9 @@ PAGE = r"""
     <label class="field"><span>Check Code</span><input id="stCheck" type="password" autocomplete="off"></label>
     <label class="field"><span>Moonraker URL</span><input id="stMoonraker" type="text" placeholder="http://192.168.1.183:7125"></label>
     <label class="field"><span>Опрос, сек</span><input id="stPoll" type="number" min="2" max="120"></label>
-    <!-- УЛУЧШЕНИЕ 4: таймаут команд IFS. Load/Unload — механическая операция,
-         поэтому 8 секунд недостаточно. Поле позволяет увеличить ожидание. -->
+    <!-- Таймаут команд IFS (подача филамента занимает десятки секунд). -->
     <label class="field"><span>Таймаут команд, сек (5–300)</span><input id="stControlTimeout" type="number" min="5" max="300"></label>
-    <!-- УЛУЧШЕНИЕ 9: таймаут загрузки G-code. Большие файлы по Wi-Fi идут медленно. -->
+    <!-- Таймаут загрузки G-code. -->
     <label class="field"><span>Таймаут загрузки, сек (30–3600)</span><input id="stUploadTimeout" type="number" min="30" max="3600"></label>
     <label class="field"><span>Режим модели (Z-Mod)</span>
       <select id="stModel">
@@ -2118,9 +2030,7 @@ PAGE = r"""
     }
     html += '</div>';
     if (st.station_busy) {
-      // УЛУЧШЕНИЕ 7: показываем человекочитаемую стадию, prepared в Python;
-      // сырые коды остаются внутри строки в квадратных скобках — на случай,
-      // если наша эвристика не совпадёт с реальной прошивкой.
+      // Стадия подготовлена в Python; сырые коды остаются в скобках.
       html += '<div class="muted" style="margin-top:6px">Операция станции: ' + esc(st.station_stage || ('stateAction=' + st.state_action + ', stateStep=' + st.state_step)) + (st.loading_slot || st.active_slot ? ' · слот ' + esc(st.loading_slot || st.active_slot) : '') + '</div>';
     }
     if (!st.online && st.error) {
@@ -2400,12 +2310,7 @@ class FlashForgeIFSPage(orca.pages.PagesPluginCapabilityBase):
         self._ff_stop.set()
 
     def on_lifecycle_event(self, event, ctx):
-        """Инвалидировать кэш филаментов, когда OrcaSlicer меняет проект/пресеты.
-
-        УЛУЧШЕНИЕ 2: capability получает lifecycle-события автоматически.
-        we интересуем только те, в названии которых есть preset/filament/project —
-        на остальные события отвечаем мгновенно, без лишней работы.
-        """
+        """Сбросить кэш филаментов при изменении проекта или пресетов."""
         name = str(getattr(event, "name", event) or "").lower()
         if any(word in name for word in ("preset", "filament", "project", "slice")):
             _invalidate_filaments_cache()
@@ -2645,9 +2550,7 @@ class FlashForgeIFSPage(orca.pages.PagesPluginCapabilityBase):
             self.post_message({"type": "toast", "text": "Не удалось сохранить настройки плагина", "kind": "err"})
             return
         self._ff_cache.clear()
-        # УЛУЧШЕНИЕ 2: после сохранения настроек проект мог измениться —
-        # принудительно сбрасываем кэш пресетов, чтобы следующая операция
-        # не использовала устаревшие данные.
+        # Сбросить кэш: после сохранения настроек данные проекта могли измениться.
         _invalidate_filaments_cache()
         filaments = _project_filaments()
         with self._ff_lock:
@@ -2766,8 +2669,7 @@ class FlashForgeDiag(orca.script.ScriptPluginCapabilityBase):
         storage = _storage_dir(self)
         cfg = _load_cfg(self, storage)
         lines = ["=== FlashForge IFS: диагностика ==="]
-        # УЛУЧШЕНИЕ 3: в отчёте показываем только ПОДСКАЗКУ о Check Code
-        # (задан/не задан и маска), никогда не выводим значение целиком.
+        # В отчёте Check Code всегда маскируется.
         lines.append(
             "Настройки: протокол={proto}, адрес={ip}:{port}, серийный номер={sn}, "
             "Check Code={cc}, Moonraker={mr}, таймауты: команды={ct}с, загрузка={ut}с".format(
@@ -2785,8 +2687,7 @@ class FlashForgeDiag(orca.script.ScriptPluginCapabilityBase):
         try:
             status, protocol, base = _fetch_snapshot({}, cfg)
         except Exception as exc:
-            # Маскируем секрет даже в тексте ошибки: сервер мог вернуть
-            # наш же checkCode в теле неожиданного ответа (см. _response_preview).
+            # Маскируем checkCode и в тексте ошибки.
             message = _error_text(exc)
             check = str(cfg.get("check_code") or "").strip()
             if check and check in message:
@@ -2844,8 +2745,7 @@ class FlashForgeDiag(orca.script.ScriptPluginCapabilityBase):
 
         slot_count = int(status.get("slot_count") or 0)
         slots = status.get("slots") or []
-        # УЛУЧШЕНИЕ 7: сначала человекочитаемая стадия, затем сырые коды —
-        # чтобы отчёт был понятен, но никто не потерял точные значения.
+        # В отчёте стадия и сырые коды.
         lines.append(
             "Материальная станция IFS: {has}, слотов={count}, активный слот={active}, "
             "операция={stage}, loading_slot={loading}, busy={busy}".format(
@@ -2955,10 +2855,7 @@ class GCodeKeeper(orca.slicing.SlicingPipelineCapabilityBase):
 @orca.plugin
 class FlashForgeIFSPlugin(orca.base):
     def register_capabilities(self):
-        # УЛУЧШЕНИЕ 5: URL строятся под адрес из конфига (по умолчанию —
-        # 192.168.1.183). Ограничение фреймворка: права запрашиваются ДО
-        # загрузки конфига, поэтому при смене IP пользователь подтвердит
-        # новый диалог — мы предупреждаем его в UI рядом с полем IP.
+        # URL прав доступа строятся по адресу из конфига.
         orca.request_permissions(
             network_http=_permission_urls(),
             threading=True,
