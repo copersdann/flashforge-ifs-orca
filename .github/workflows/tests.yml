@@ -18,8 +18,14 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Сообщения валидатора и тестов на русском — задаём UTF-8 для stdout,
+      # иначе Windows-раннер с кодировкой cp1252 падает с UnicodeEncodeError.
       - name: Validate plugin structure
         run: python tests/validate_plugins.py plugin
+        env:
+          PYTHONIOENCODING: utf-8
 
       - name: Run plugin tests (mock FlashForge + Moonraker)
         run: python tests/test_flashforge_ifs.py
+        env:
+          PYTHONIOENCODING: utf-8
