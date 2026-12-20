@@ -1,5 +1,6 @@
 # FlashForge IFS Studio — плагин OrcaSlicer для Flashforge AD5X
 
+[![Release](https://img.shields.io/github/v/release/copersdann/flashforge-ifs-orca?label=release)](https://github.com/copersdann/flashforge-ifs-orca/releases/latest)
 [![tests](https://github.com/copersdann/flashforge-ifs-orca/actions/workflows/tests.yml/badge.svg)](https://github.com/copersdann/flashforge-ifs-orca/actions/workflows/tests.yml)
 
 Аналог IFS-части **Flash Studio Desktop** внутри OrcaSlicer, работающий
